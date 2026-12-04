@@ -1,33 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { building, summarize, visibleApartments, statusLabels } from "./data";
+import { building, health, summarize } from "./data";
 describe("illustrative building data", () => {
-  it("has individually identified apartments on every configured floor", () => {
-    expect(building.apartments).toHaveLength(24);
-    expect(new Set(building.apartments.map((a) => a.id)).size).toBe(24);
-    for (const floor of building.floors)
-      expect(visibleApartments(building, floor.id, "all")).toHaveLength(4);
+  it("has four individually identified apartments on each of ten floors", () => {
+    expect(building.apartments).toHaveLength(40);
+    expect(new Set(building.apartments.map((a) => a.id)).size).toBe(40);
+    for (let f = 1; f <= 10; f++)
+      expect(building.apartments.filter((a) => a.floor === f)).toHaveLength(4);
   });
-  it("computes occupancy and income only from occupied apartments", () => {
-    expect(summarize(building.apartments)).toEqual({
-      total: 24,
-      occupied: 15,
-      available: 5,
-      maintenance: 3,
-      inactive: 1,
-      occupancy: 63,
-      income: 7950,
-    });
+  it("counts healthy, warning and critical units from apartment status", () => {
+    const s = summarize(building.apartments);
+    expect([s.healthy, s.warning, s.critical, s.inactive]).toEqual([36, 2, 1, 1]);
   });
-  it("filters a selected floor and status together", () => {
-    expect(visibleApartments(building, 2, "maintenance").map((a) => a.number)).toEqual(["301"]);
-  });
-  it("keeps all five requested apartment states distinct", () => {
-    expect(Object.keys(statusLabels)).toEqual([
-      "available",
-      "occupied",
-      "maintenance",
-      "critical",
-      "inactive",
-    ]);
+  it("treats rented and available units as healthy", () => {
+    expect(health("occupied")).toBe("healthy");
+    expect(health("available")).toBe("healthy");
+    expect(health("maintenance")).toBe("warning");
   });
 });

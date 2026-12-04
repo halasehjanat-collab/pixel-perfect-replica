@@ -1,576 +1,387 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { Environment, Lightformer, OrbitControls } from "@react-three/drei";
-import {
-  BoxGeometry,
-  CanvasTexture,
-  Color,
-  MeshStandardMaterial,
-  SRGBColorSpace,
-  type Group,
-} from "three";
+import { Edges, Environment, Lightformer, OrbitControls } from "@react-three/drei";
+import { BoxGeometry, CanvasTexture, RepeatWrapping, SRGBColorSpace, Vector3, type BufferGeometry } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { Building2 } from "lucide-react";
-import type { Apartment, Building, Facility } from "./data";
-export type SceneAction = { name: "reset" | "in" | "out" | "top" | "front"; serial: number };
+import { health, type Apartment, type Building } from "./data";
+
+export type SceneView = "iso" | "front" | "side" | "back";
+export type SceneAction = { name: SceneView | "in" | "out" | "reset"; serial: number };
 interface Props {
   building: Building;
   floor: number | null;
   selected: string | null;
-  isolated: boolean;
-  expanded: boolean;
-  statusMode: boolean;
+  occupancy: boolean;
   action: SceneAction;
   onSelect: (id: string) => void;
+  onFloor: (floor: number) => void;
   onReady: () => void;
 }
+// Building feel / layout constants
+const UNIT_W = 4;
+const UNIT_D = 3.2;
+const FLOOR_H = 2.7;
+const LOBBY_H = 3.4;
+const TARGET = new Vector3(0, 14, 0);
+const VIEWS: Record<SceneView, [number, number, number]> = {
+  iso: [44, 30, 50],
+  front: [0, 16, 64],
+  side: [64, 16, 0],
+  back: [0, 16, -64],
+};
+const floorY = (f: number) => LOBBY_H + (f - 1) * FLOOR_H;
+
 const paletteNames = [
-  "scene-bg",
-  "stone",
-  "concrete",
-  "glass",
-  "metal",
-  "landscape",
-  "soil",
-  "road",
-  "line",
-  "available",
-  "occupied",
-  "maintenance",
-  "critical",
-  "inactive",
-  "primary",
+  "scene-bg", "ground", "road", "sidewalk", "grass", "tree", "trunk", "concrete", "slab",
+  "glass", "window-light", "metal", "lamp", "unit-healthy", "unit-warning", "unit-critical",
+  "unit-inactive", "unit-occupied", "unit-dim", "primary", "selection",
 ] as const;
 type Palette = Record<(typeof paletteNames)[number], string>;
 function readPalette(): Palette {
   const styles = getComputedStyle(document.documentElement);
   const canvas = document.createElement("canvas");
-  canvas.width = 1;
-  canvas.height = 1;
+  canvas.width = canvas.height = 1;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   return Object.fromEntries(
     paletteNames.map((name) => {
-      if (!ctx) return [name, new Color().getStyle()];
-      ctx.fillStyle = styles.getPropertyValue(`--${name}`).trim();
+      if (!ctx) return [name, "#888"];
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = styles.getPropertyValue(`--${name}`).trim() || "#888";
       ctx.fillRect(0, 0, 1, 1);
-      const pixel = ctx.getImageData(0, 0, 1, 1).data;
-      return [name, `rgb(${pixel[0]},${pixel[1]},${pixel[2]})`];
+      const px = ctx.getImageData(0, 0, 1, 1).data;
+      return [name, `rgb(${px[0]},${px[1]},${px[2]})`];
     }),
   ) as Palette;
 }
-function boxes(parts: [number, number, number, number, number, number][]) {
-  const geometries = parts.map(([w, h, d, x, y, z]) => new BoxGeometry(w, h, d).translate(x, y, z));
-  const geometry = mergeGeometries(geometries);
-  geometries.forEach((g) => g.dispose());
-  return geometry;
+type Part = [number, number, number, number, number, number];
+function boxes(parts: Part[]): BufferGeometry {
+  const gs = parts.map(([w, h, d, x, y, z]) => new BoxGeometry(w, h, d).translate(x, y, z));
+  const g = mergeGeometries(gs);
+  gs.forEach((x) => x.dispose());
+  return g;
 }
-function Unit({
-  apartment: a,
-  palette: p,
-  dim,
-  selected,
-  statusMode,
-  onSelect,
-}: {
-  apartment: Apartment;
-  palette: Palette;
-  dim: boolean;
-  selected: boolean;
-  statusMode: boolean;
-  onSelect: (id: string) => void;
+function useBoxes(parts: Part[], deps: unknown[]) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const g = useMemo(() => boxes(parts), deps);
+  useEffect(() => () => g.dispose(), [g]);
+  return g;
+}
+
+function Unit({ a, p, dim, selected, occupancy, onSelect }: {
+  a: Apartment; p: Palette; dim: boolean; selected: boolean; occupancy: boolean; onSelect: (id: string) => void;
 }) {
-  const front = a.slot < 2 ? 1 : -1;
-  const x = a.slot % 2 === 0 ? -2 : 2;
-  const shell = useMemo(
-    () =>
-      boxes([
-        [0.15, 2.7, 3.4, -1.92, 1.45, 0],
-        [0.15, 2.7, 3.4, 1.92, 1.45, 0],
-        [4, 0.28, 3.4, 0, 0.12, 0],
-        [4, 0.35, 0.2, 0, 2.68, front * 1.7],
-        [0.22, 2.5, 0.22, 0, 1.4, front * 1.7],
-        [4, 0.18, 1.1, 0, 0.1, front * 2.15],
-        [0.18, 0.85, 1.1, -1.92, 0.65, front * 2.15],
-        [0.18, 0.85, 1.1, 1.92, 0.65, front * 2.15],
-      ]),
-    [front],
+  const sx = a.slot % 2 === 0 ? 1 : -1; // outward x side
+  const sz = a.slot < 2 ? 1 : -1; // outward z side
+  const h = FLOOR_H - 0.22;
+  const fz = sz * (UNIT_D / 2 + 0.03);
+  const fx = sx * (UNIT_W + 0.03);
+  const bz = sz * (UNIT_D / 2 + 0.4);
+  const by = -h / 2 + 0.05;
+  const windows = useBoxes(
+    [
+      [1.3, 1.5, 0.06, sx * 1.0, 0.15, fz],
+      [1.3, 1.5, 0.06, sx * 3.0, 0.15, fz],
+      [0.06, 1.5, 1.0, fx, 0.15, 0.75],
+      [0.06, 1.5, 1.0, fx, 0.15, -0.75],
+    ],
+    [sx, sz],
   );
-  const glazing = useMemo(
-    () =>
-      boxes([
-        [1.62, 1.88, 0.06, -0.92, 1.55, front * 1.71],
-        [1.62, 1.88, 0.06, 0.92, 1.55, front * 1.71],
-      ]),
-    [front],
+  const balcony = useBoxes(
+    [
+      [UNIT_W * 0.85, 0.14, 0.8, sx * UNIT_W / 2, by, bz],
+      [UNIT_W * 0.85, 0.55, 0.05, sx * UNIT_W / 2, by + 0.34, sz * (UNIT_D / 2 + 0.78)],
+      [0.05, 0.55, 0.8, sx * 0.3, by + 0.34, bz],
+      [0.05, 0.55, 0.8, sx * (UNIT_W - 0.3), by + 0.34, bz],
+    ],
+    [sx, sz],
   );
-  const rails = useMemo(
-    () =>
-      boxes([
-        [4, 0.055, 0.055, 0, 0.95, front * 2.65],
-        ...Array.from({ length: 9 }, (_, i): [number, number, number, number, number, number] => [
-          0.03,
-          0.7,
-          0.03,
-          -1.85 + i * 0.46,
-          0.6,
-          front * 2.65,
-        ]),
-      ]),
-    [front],
-  );
-  useEffect(
-    () => () => {
-      shell?.dispose();
-      glazing?.dispose();
-      rails?.dispose();
-    },
-    [shell, glazing, rails],
-  );
-  const color = p[a.status] ?? p["stone"];
-  const select = (event: ThreeEvent<MouseEvent>) => {
-    event.stopPropagation();
+  const hs = health(a.status);
+  const base =
+    occupancy && a.status === "occupied"
+      ? p["unit-occupied"]
+      : p[hs === "healthy" ? "unit-healthy" : hs === "warning" ? "unit-warning" : hs === "critical" ? "unit-critical" : "unit-inactive"];
+  const color = dim ? p["unit-dim"] : base;
+  const glow = dim ? 0.08 : selected ? 0.75 : hs === "healthy" ? 0.32 : 0.5;
+  const click = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
     onSelect(a.id);
   };
   return (
     <group
-      position={[x, 0, front * 1.7]}
-      onClick={select}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        document.body.style.cursor = "auto";
-      }}
+      position={[0, floorY(a.floor) + FLOOR_H / 2, sz * UNIT_D / 2]}
+      onClick={click}
+      onPointerOver={(e) => { e.stopPropagation(); document.body.style.cursor = "pointer"; }}
+      onPointerOut={() => { document.body.style.cursor = "auto"; }}
     >
-      <mesh geometry={shell ?? undefined} castShadow receiveShadow>
-        <meshStandardMaterial
-          color={p["stone"]}
-          roughness={0.82}
-          transparent={dim}
-          opacity={dim ? 0.25 : 1}
-        />
+      <mesh position={[sx * UNIT_W / 2, 0, 0]} castShadow receiveShadow>
+        <boxGeometry args={[UNIT_W - 0.06, h, UNIT_D - 0.06]} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={glow} roughness={0.55} metalness={0.1} />
+        {selected && <Edges color={p["selection"]} lineWidth={3} scale={1.03} />}
       </mesh>
-      <mesh geometry={glazing ?? undefined}>
-        <meshStandardMaterial
-          color={statusMode ? color : p["glass"]}
-          metalness={0.35}
-          roughness={0.2}
-          transparent
-          opacity={dim ? 0.12 : 0.85}
-          emissive={selected ? p["primary"] : statusMode ? color : p["glass"]}
-          emissiveIntensity={selected ? 0.45 : 0.1}
-        />
+      <mesh geometry={windows}>
+        <meshStandardMaterial color={p["glass"]} emissive={dim ? p["glass"] : p["window-light"]} emissiveIntensity={dim ? 0.05 : 0.18} roughness={0.15} metalness={0.6} />
       </mesh>
-      <mesh position={[0, 0.56, front * 2.63]}>
-        <boxGeometry args={[3.8, 0.7, 0.06]} />
-        <meshStandardMaterial
-          color={statusMode ? color : p["glass"]}
-          transparent
-          opacity={dim ? 0.12 : 0.65}
-          metalness={0.2}
-          roughness={0.25}
-        />
+      <mesh geometry={balcony} castShadow>
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={glow * 1.3} roughness={0.4} />
       </mesh>
-      <mesh geometry={rails ?? undefined}>
-        <meshStandardMaterial
-          color={selected ? p["primary"] : p["metal"]}
-          metalness={0.7}
-          roughness={0.4}
-          transparent={dim}
-          opacity={dim ? 0.2 : 1}
-        />
+    </group>
+  );
+}
+
+function Tower({ props, p }: { props: Props; p: Palette }) {
+  const { building, floor, selected, occupancy, onSelect, onFloor } = props;
+  const top = floorY(building.floors + 1);
+  const slabs = useBoxes(
+    Array.from({ length: building.floors + 1 }, (_, i): Part => [UNIT_W * 2 + 0.5, 0.2, UNIT_D * 2 + 0.5, 0, floorY(i + 1), 0]),
+    [building.floors],
+  );
+  return (
+    <group>
+      {/* lobby */}
+      <mesh position={[0, LOBBY_H / 2, 0]} castShadow receiveShadow onClick={(e) => { e.stopPropagation(); onSelect("lobby"); }}>
+        <boxGeometry args={[UNIT_W * 2 - 0.2, LOBBY_H, UNIT_D * 2 - 0.2]} />
+        <meshStandardMaterial color={p["concrete"]} roughness={0.8} />
       </mesh>
-      {[-1, 1].map((side) => (
-        <group key={side} position={[side * 2, 1.65, 0]}>
-          <mesh>
-            <boxGeometry args={[0.05, 1.5, 1.5]} />
-            <meshStandardMaterial color={p["metal"]} transparent={dim} opacity={dim ? 0.2 : 1} />
-          </mesh>
-          <mesh position={[side * 0.03, 0, 0]}>
-            <boxGeometry args={[0.04, 1.32, 1.32]} />
-            <meshStandardMaterial
-              color={statusMode ? color : p["glass"]}
-              metalness={0.4}
-              roughness={0.22}
-              transparent
-              opacity={dim ? 0.12 : 0.85}
-            />
-          </mesh>
-          <mesh position={[side * 0.06, 0, 0]}>
-            <boxGeometry args={[0.04, 1.4, 0.055]} />
-            <meshStandardMaterial color={p["metal"]} transparent={dim} opacity={dim ? 0.2 : 1} />
-          </mesh>
-          <mesh position={[side * 0.07, -0.77, 0]}>
-            <boxGeometry args={[0.23, 0.09, 1.65]} />
-            <meshStandardMaterial color={p["stone"]} transparent={dim} opacity={dim ? 0.2 : 1} />
-          </mesh>
-        </group>
+      <mesh position={[0, 1.3, UNIT_D + 0.0]}>
+        <boxGeometry args={[2.6, 2.6, 0.12]} />
+        <meshStandardMaterial color={p["glass"]} emissive={p["window-light"]} emissiveIntensity={0.7} />
+      </mesh>
+      <mesh position={[0, 2.95, UNIT_D + 0.9]} castShadow>
+        <boxGeometry args={[4, 0.16, 1.8]} />
+        <meshStandardMaterial color={p["unit-healthy"]} emissive={p["unit-healthy"]} emissiveIntensity={0.5} />
+      </mesh>
+      <mesh geometry={slabs} castShadow receiveShadow>
+        <meshStandardMaterial color={p["slab"]} roughness={0.7} />
+      </mesh>
+      {building.apartments.map((a) => (
+        <Unit key={a.id} a={a} p={p} dim={floor !== null && floor !== a.floor} selected={selected === a.id} occupancy={occupancy} onSelect={(id) => { onFloor(a.floor); onSelect(id); }} />
       ))}
-      {selected && (
-        <mesh position={[0, 0.05, 0]}>
-          <boxGeometry args={[4.06, 0.05, 5.45]} />
-          <meshStandardMaterial
-            color={p["primary"]}
-            emissive={p["primary"]}
-            emissiveIntensity={0.45}
-          />
+      {/* core / stair shaft rising above roof */}
+      <mesh position={[0, top + 1.1, -1]} castShadow>
+        <boxGeometry args={[2.6, 2.2, 2.4]} />
+        <meshStandardMaterial color={p["concrete"]} roughness={0.8} />
+      </mesh>
+      {/* roof parapet + equipment */}
+      <mesh position={[0, top + 0.35, 0]} castShadow onClick={(e) => { e.stopPropagation(); onSelect("roof"); }}>
+        <boxGeometry args={[UNIT_W * 2 + 0.5, 0.6, UNIT_D * 2 + 0.5]} />
+        <meshStandardMaterial color={p["slab"]} roughness={0.7} />
+      </mesh>
+      {[[-2.6, 1.4], [2.6, 1.4], [2.8, -1.6]].map(([x, z], i) => (
+        <mesh key={i} position={[x ?? 0, top + 1.1, z ?? 0]} castShadow>
+          <cylinderGeometry args={[0.55, 0.55, 1.1, 16]} />
+          <meshStandardMaterial color={p["metal"]} metalness={0.6} roughness={0.35} />
         </mesh>
-      )}
-    </group>
-  );
-}
-function FloorGeometry({ id, props, palette: p }: { id: number; props: Props; palette: Palette }) {
-  const ref = useRef<Group>(null);
-  const { invalidate } = useThree();
-  const target = id * 3 + (props.expanded ? id * 1.1 : 0);
-  useFrame((_, dt) => {
-    if (ref.current && Math.abs(ref.current.position.y - target) > 0.005) {
-      ref.current.position.y +=
-        (target - ref.current.position.y) * (1 - Math.exp(-9 * Math.min(dt, 0.05)));
-      invalidate();
-    }
-  });
-  const dim = props.floor !== null && props.floor !== id;
-  if (props.isolated && dim) return null;
-  return (
-    <group ref={ref} position={[0, id * 3, 0]}>
-      <mesh position={[0, 2.93, 0]} castShadow receiveShadow>
-        <boxGeometry args={[8.3, 0.18, 7.25]} />
-        <meshStandardMaterial
-          color={props.floor === id ? p["primary"] : p["stone"]}
-          transparent={dim}
-          opacity={dim ? 0.22 : 1}
-          roughness={0.9}
-        />
-      </mesh>
-      {props.building.apartments
-        .filter((a) => a.floor === id)
-        .map((a) => (
-          <Unit
-            key={a.id}
-            apartment={a}
-            palette={p}
-            dim={dim}
-            selected={props.selected === a.id}
-            statusMode={props.statusMode}
-            onSelect={props.onSelect}
-          />
-        ))}
-      <mesh
-        position={[0, 1.5, 0]}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("elevator");
-        }}
-      >
-        <boxGeometry args={[1.3, 2.85, 1.2]} />
-        <meshStandardMaterial color={p["concrete"]} transparent={dim} opacity={dim ? 0.2 : 1} />
-      </mesh>
-      <group
-        position={[0, 0, -2.5]}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("stairs");
-        }}
-      >
-        {Array.from({ length: 10 }, (_, i) => (
-          <mesh key={i} position={[0, 0.16 + i * 0.27, -0.7 + i * 0.15]}>
-            <boxGeometry args={[1.2, 0.12, 0.25]} />
-            <meshStandardMaterial color={p["concrete"]} transparent={dim} opacity={dim ? 0.2 : 1} />
-          </mesh>
-        ))}
-      </group>
-    </group>
-  );
-}
-function Block({
-  position,
-  size,
-  color,
-}: {
-  position: [number, number, number];
-  size: [number, number, number];
-  color: string;
-}) {
-  return (
-    <mesh position={position} castShadow receiveShadow>
-      <boxGeometry args={size} />
-      <meshStandardMaterial color={color} roughness={0.85} />
-    </mesh>
-  );
-}
-function FacilityMarker({
-  facility: f,
-  palette: p,
-  onSelect,
-  selected,
-}: {
-  facility: Facility;
-  palette: Palette;
-  onSelect: (id: string) => void;
-  selected: boolean;
-}) {
-  return (
-    <group
-      position={f.position}
-      onClick={(e) => {
-        e.stopPropagation();
-        onSelect(f.id);
-      }}
-    >
-      <mesh>
-        <sphereGeometry args={[selected ? 0.24 : 0.14, 12, 8]} />
-        <meshStandardMaterial
-          color={p["primary"]}
-          emissive={p["primary"]}
-          emissiveIntensity={0.6}
-        />
+      ))}
+      <mesh position={[-2.5, top + 3.4, -1.5]}>
+        <cylinderGeometry args={[0.04, 0.04, 3.5, 6]} />
+        <meshStandardMaterial color={p["metal"]} />
       </mesh>
     </group>
   );
 }
-function World({ props, palette: p }: { props: Props; palette: Palette }) {
-  const { camera, invalidate } = useThree();
-  const controls = useRef<OrbitControlsImpl>(null);
-  const ready = useRef(false);
-  useFrame(() => {
-    if (!ready.current) {
-      ready.current = true;
-      props.onReady();
-    }
-  });
-  useEffect(() => {
-    const c = controls.current;
-    if (!c) return;
-    if (props.expanded) {
-      camera.position.set(35, 30, 40);
-      c.target.set(0, 11, 0);
-    } else {
-      camera.position.set(27, 24, 31);
-      c.target.set(0, 8, 0);
-    }
-    c.update();
-    invalidate();
-  }, [props.expanded, camera, invalidate]);
-  useEffect(() => {
-    const c = controls.current;
-    if (!c) return;
-    switch (props.action.name) {
-      case "reset":
-        camera.position.set(27, 24, 31);
-        c.target.set(0, 8, 0);
-        break;
-      case "in":
-        camera.position.sub(c.target).multiplyScalar(0.82).add(c.target);
-        break;
-      case "out":
-        camera.position.sub(c.target).multiplyScalar(1.22).add(c.target);
-        break;
-      case "top":
-        camera.position.set(0, 40, 0.1);
-        c.target.set(0, 7, 0);
-        break;
-      case "front":
-        camera.position.set(0, 12, 40);
-        c.target.set(0, 8, 0);
-        break;
-    }
-    c.update();
-    invalidate();
-  }, [props.action, camera, invalidate]);
-  const texture = useMemo(() => {
+
+function Tree({ position, s = 1, p }: { position: [number, number, number]; s?: number; p: Palette }) {
+  return (
+    <group position={position} scale={s}>
+      <mesh position={[0, 0.9, 0]} castShadow>
+        <cylinderGeometry args={[0.12, 0.18, 1.8, 6]} />
+        <meshStandardMaterial color={p["trunk"]} />
+      </mesh>
+      <mesh position={[0, 2.4, 0]} castShadow>
+        <icosahedronGeometry args={[1.25, 1]} />
+        <meshStandardMaterial color={p["tree"]} roughness={0.9} flatShading />
+      </mesh>
+      <mesh position={[0.35, 3.3, 0.1]} castShadow>
+        <icosahedronGeometry args={[0.85, 1]} />
+        <meshStandardMaterial color={p["tree"]} roughness={0.9} flatShading />
+      </mesh>
+    </group>
+  );
+}
+function Car({ position, rot = 0, color, p }: { position: [number, number, number]; rot?: number; color: string; p: Palette }) {
+  return (
+    <group position={position} rotation-y={rot}>
+      <mesh position={[0, 0.42, 0]} castShadow>
+        <boxGeometry args={[1.7, 0.5, 3.6]} />
+        <meshStandardMaterial color={color} metalness={0.5} roughness={0.35} />
+      </mesh>
+      <mesh position={[0, 0.85, -0.15]} castShadow>
+        <boxGeometry args={[1.45, 0.45, 1.9]} />
+        <meshStandardMaterial color={p["glass"]} metalness={0.6} roughness={0.2} />
+      </mesh>
+      {[[-0.8, 1.15], [0.8, 1.15], [-0.8, -1.15], [0.8, -1.15]].map(([x, z], i) => (
+        <mesh key={i} position={[x ?? 0, 0.28, z ?? 0]} rotation-z={Math.PI / 2}>
+          <cylinderGeometry args={[0.28, 0.28, 0.2, 12]} />
+          <meshStandardMaterial color={p["road"]} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+function StreetLight({ position, p }: { position: [number, number, number]; p: Palette }) {
+  return (
+    <group position={position}>
+      <mesh position={[0, 1.8, 0]}>
+        <cylinderGeometry args={[0.05, 0.07, 3.6, 6]} />
+        <meshStandardMaterial color={p["metal"]} />
+      </mesh>
+      <mesh position={[0, 3.65, 0]}>
+        <sphereGeometry args={[0.18, 10, 8]} />
+        <meshStandardMaterial color={p["lamp"]} emissive={p["lamp"]} emissiveIntensity={2.5} />
+      </mesh>
+    </group>
+  );
+}
+
+function Site({ p }: { p: Palette }) {
+  const grassTex = useMemo(() => {
     const cv = document.createElement("canvas");
-    cv.width = 128;
-    cv.height = 128;
+    cv.width = cv.height = 128;
     const ctx = cv.getContext("2d");
     if (ctx) {
-      ctx.fillStyle = p["concrete"] ?? "";
+      ctx.fillStyle = p["grass"];
       ctx.fillRect(0, 0, 128, 128);
-      for (let i = 0; i < 3000; i++) {
-        ctx.globalAlpha = 0.08;
-        ctx.fillStyle = i % 2 ? (p["stone"] ?? "") : (p["road"] ?? "");
-        ctx.fillRect((i * 37) % 128, (i * 71) % 128, 1, 1);
+      for (let i = 0; i < 2400; i++) {
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = i % 3 ? p["tree"] : p["ground"];
+        ctx.fillRect((i * 37) % 128, (i * 71 + (i >> 4)) % 128, 2, 2);
       }
     }
     const t = new CanvasTexture(cv);
     t.colorSpace = SRGBColorSpace;
+    t.wrapS = t.wrapT = RepeatWrapping;
+    t.repeat.set(4, 4);
     return t;
   }, [p]);
-  useEffect(() => () => texture.dispose(), [texture]);
+  useEffect(() => () => grassTex.dispose(), [grassTex]);
+  const lanes = useBoxes(
+    [
+      ...Array.from({ length: 9 }, (_, i): Part => [0.15, 0.02, 1.2, 15, 0.02, -12 + i * 3]),
+      ...Array.from({ length: 9 }, (_, i): Part => [1.2, 0.02, 0.15, -12 + i * 3, 0.02, 15]),
+    ],
+    [],
+  );
+  const trees: [number, number, number, number][] = [
+    [-9, 0, 7, 1.1], [-10, 0, -2, 1.3], [-8, 0, -9, 1], [9, 0, -9, 1.2], [10, 0, 0, 0.9],
+    [8.5, 0, 8.5, 1.15], [-4, 0, 10, 0.8], [5, 0, 10.5, 0.85],
+  ];
+  return (
+    <group>
+      <mesh position={[0, -0.6, 0]} receiveShadow>
+        <boxGeometry args={[38, 1, 38]} />
+        <meshStandardMaterial color={p["ground"]} roughness={1} />
+      </mesh>
+      <mesh position={[0, -0.08, 0]} receiveShadow>
+        <boxGeometry args={[34, 0.06, 34]} />
+        <meshStandardMaterial color={p["road"]} roughness={0.9} />
+      </mesh>
+      <mesh geometry={lanes}>
+        <meshStandardMaterial color={p["sidewalk"]} />
+      </mesh>
+      <mesh position={[0, 0.0, 0]} receiveShadow>
+        <boxGeometry args={[27, 0.2, 27]} />
+        <meshStandardMaterial color={p["sidewalk"]} roughness={0.85} />
+      </mesh>
+      <mesh position={[0, 0.14, 0]} receiveShadow>
+        <boxGeometry args={[25, 0.12, 25]} />
+        <meshStandardMaterial map={grassTex} roughness={1} />
+      </mesh>
+      {/* entrance path */}
+      <mesh position={[0, 0.22, 8.5]} receiveShadow>
+        <boxGeometry args={[2.6, 0.06, 11]} />
+        <meshStandardMaterial color={p["sidewalk"]} roughness={0.85} />
+      </mesh>
+      {/* glow pad around the tower */}
+      <mesh position={[0, 0.23, 0]}>
+        <boxGeometry args={[UNIT_W * 2 + 2.4, 0.04, UNIT_D * 2 + 2.4]} />
+        <meshStandardMaterial color={p["unit-healthy"]} emissive={p["unit-healthy"]} emissiveIntensity={0.6} transparent opacity={0.35} />
+      </mesh>
+      {trees.map(([x, y, z, s], i) => <Tree key={i} position={[x, y + 0.2, z]} s={s} p={p} />)}
+      {[[-12, 12], [12, 12], [-12, -12], [12, -12], [0, 12.5]].map(([x, z], i) => (
+        <StreetLight key={i} position={[x ?? 0, 0.1, z ?? 0]} p={p} />
+      ))}
+      <Car position={[-6, 0, 15.2]} rot={Math.PI / 2} color={p["sidewalk"]} p={p} />
+      <Car position={[15.3, 0, -5]} color={p["unit-occupied"]} p={p} />
+    </group>
+  );
+}
+
+function World({ props, p }: { props: Props; p: Palette }) {
+  const { camera, invalidate } = useThree();
+  const controls = useRef<OrbitControlsImpl>(null);
+  const goal = useRef<{ pos: Vector3; target: Vector3 } | null>(null);
+  const ready = useRef(false);
+  useEffect(() => {
+    const c = controls.current;
+    if (!c) return;
+    const name = props.action.name;
+    const off = camera.position.clone().sub(c.target);
+    if (name === "in" || name === "out") {
+      const len = Math.min(95, Math.max(16, off.length() * (name === "in" ? 0.8 : 1.25)));
+      goal.current = { pos: c.target.clone().add(off.setLength(len)), target: c.target.clone() };
+    } else {
+      const v = VIEWS[name === "reset" ? "iso" : name];
+      goal.current = { pos: new Vector3(...v), target: TARGET.clone() };
+    }
+    invalidate();
+  }, [props.action, camera, invalidate]);
+  useFrame((_, delta) => {
+    if (!ready.current) {
+      ready.current = true;
+      props.onReady();
+    }
+    const g = goal.current;
+    const c = controls.current;
+    if (!g || !c) return;
+    const k = 1 - Math.exp(-7 * Math.min(delta, 0.05));
+    camera.position.lerp(g.pos, k);
+    c.target.lerp(g.target, k);
+    c.update();
+    if (camera.position.distanceTo(g.pos) < 0.05) goal.current = null;
+    invalidate();
+  });
   return (
     <>
-      <color attach="background" args={[p["scene-bg"] ?? ""]} />
-      <ambientLight intensity={0.65} />
-      <hemisphereLight intensity={1.3} groundColor={p["concrete"]} />
+      <color attach="background" args={[p["scene-bg"]]} />
+      <fog attach="fog" args={[p["scene-bg"], 70, 130]} />
+      <ambientLight intensity={0.35} />
+      <hemisphereLight intensity={0.7} color={p["selection"]} groundColor={p["ground"]} />
       <directionalLight
-        position={[10, 24, 15]}
-        intensity={3.2}
+        position={[18, 32, 22]}
+        intensity={2.2}
         castShadow
         shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-18}
-        shadow-camera-right={18}
-        shadow-camera-top={25}
-        shadow-camera-bottom={-15}
-        shadow-bias={-0.001}
+        shadow-camera-left={-22}
+        shadow-camera-right={22}
+        shadow-camera-top={34}
+        shadow-camera-bottom={-14}
+        shadow-bias={-0.0008}
       />
+      <pointLight position={[0, 3, 9]} color={p["unit-healthy"]} intensity={30} distance={18} />
+      <pointLight position={[9, 6, 0]} color={p["unit-healthy"]} intensity={25} distance={16} />
       <Environment resolution={64}>
-        <Lightformer
-          position={[0, 24, 0]}
-          rotation-x={Math.PI / 2}
-          scale={[25, 25, 1]}
-          intensity={1.5}
-        />
-        <Lightformer
-          position={[-15, 10, 0]}
-          rotation-y={Math.PI / 2}
-          scale={[20, 20, 1]}
-          color={p["stone"]}
-          intensity={2}
-        />
+        <Lightformer position={[0, 30, 0]} rotation-x={Math.PI / 2} scale={[30, 30, 1]} intensity={0.8} />
+        <Lightformer position={[-20, 8, 5]} rotation-y={Math.PI / 2} scale={[20, 10, 1]} color={p["unit-healthy"]} intensity={0.6} />
       </Environment>
-      <mesh position={[0, -0.48, 0]} receiveShadow>
-        <boxGeometry args={[21, 0.65, 17]} />
-        <meshStandardMaterial color={p["road"]} roughness={1} />
-      </mesh>
-      <mesh position={[0, -0.1, 0]} receiveShadow>
-        <boxGeometry args={[17, 0.2, 13]} />
-        <meshStandardMaterial map={texture} roughness={0.95} />
-      </mesh>
-      <Block position={[0, 0.08, 0]} size={[9.2, 0.2, 8]} color={p["stone"]} />
-      {props.building.floors.map((f) => (
-        <FloorGeometry key={f.id} id={f.id} props={props} palette={p} />
-      ))}
-      {(!props.isolated || props.floor === null || props.floor === 5) && (
-        <group
-          position={[0, 18 + (props.expanded ? 5.5 : 0), 0]}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onSelect("roof");
-          }}
-        >
-          <Block position={[0, 0.15, 0]} size={[8.5, 0.28, 7.4]} color={p["concrete"]} />
-          <Block position={[-4, 0.6, 0]} size={[0.16, 0.8, 7.3]} color={p["stone"]} />
-          <Block position={[4, 0.6, 0]} size={[0.16, 0.8, 7.3]} color={p["stone"]} />
-          <Block position={[0, 0.6, -3.6]} size={[8, 0.8, 0.15]} color={p["stone"]} />
-          <Block position={[0, 0.6, 3.6]} size={[8, 0.8, 0.15]} color={p["stone"]} />
-          <Block position={[0.5, 0.75, -0.4]} size={[2.1, 1.3, 2.5]} color={p["stone"]} />
-          {[
-            [-2.5, -1.5],
-            [-2.5, 0.5],
-          ].map(([x, z], i) => (
-            <mesh key={i} position={[x ?? 0, 0.65, z ?? 0]}>
-              <cylinderGeometry args={[0.58, 0.58, 1, 20]} />
-              <meshStandardMaterial color={p["metal"]} roughness={0.55} />
-            </mesh>
-          ))}
-          <Block position={[2.8, 0.55, 0]} size={[1.5, 0.18, 2.6]} color={p["glass"]} />
-        </group>
-      )}
-      <group
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("entrance");
-        }}
-      >
-        <Block position={[0, 1.05, 4.12]} size={[1.1, 2.1, 0.1]} color={p["glass"]} />
-        <Block position={[0, 2.35, 4.45]} size={[2.5, 0.18, 1.8]} color={p["metal"]} />
-        {[0, 1, 2].map((i) => (
-          <Block
-            key={i}
-            position={[0, 0.05 + i * 0.09, 5.1 - i * 0.3]}
-            size={[2.4, 0.1, 0.6]}
-            color={p["stone"]}
-          />
-        ))}
-      </group>
-      <group
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("garden");
-        }}
-      >
-        {[-6.2, 6.2].map((x) => (
-          <group key={x}>
-            <Block position={[x, 0.1, -1]} size={[1.8, 0.24, 8.5]} color={p["soil"]} />
-            {Array.from({ length: 8 }, (_, i) => (
-              <mesh key={i} position={[x, 0.48, -4.5 + i]} scale={[0.8, 0.55, 0.75]}>
-                <sphereGeometry args={[0.75, 12, 8]} />
-                <meshStandardMaterial color={p["landscape"]} roughness={1} />
-              </mesh>
-            ))}
-          </group>
-        ))}
-      </group>
-      <group
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("parking");
-        }}
-      >
-        {Array.from({ length: 5 }, (_, i) => (
-          <group key={i}>
-            <Block
-              position={[8, 0.015, -5 + i * 2.2]}
-              size={[0.055, 0.02, 1.7]}
-              color={p["line"]}
-            />
-            <Block
-              position={[9, 0.015, -5.85 + i * 2.2]}
-              size={[2, 0.02, 0.045]}
-              color={p["line"]}
-            />
-          </group>
-        ))}
-      </group>
-      <group
-        position={[3.95, 2.4, 3.5]}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onSelect("cameras");
-        }}
-      >
-        <Block position={[0, 0, 0]} size={[0.2, 0.15, 0.5]} color={p["metal"]} />
-        <mesh position={[0, 0, 0.26]} rotation-x={Math.PI / 2}>
-          <cylinderGeometry args={[0.07, 0.07, 0.06, 12]} />
-          <meshStandardMaterial color={p["glass"]} metalness={0.5} />
-        </mesh>
-      </group>
-      {[-8.5, 8.5].flatMap((x) =>
-        [-6.3, 6.3].map((z) => (
-          <group key={`${x}${z}`}>
-            <Block position={[x, 1.4, z]} size={[0.055, 2.8, 0.055]} color={p["metal"]} />
-            <Block position={[x, 2.85, z]} size={[0.3, 0.12, 0.3]} color={p["line"]} />
-          </group>
-        )),
-      )}
-      {props.building.facilities
-        .filter((f) => !props.isolated || f.id !== "roof")
-        .map((f) => (
-          <FacilityMarker
-            key={f.id}
-            facility={f}
-            palette={p}
-            selected={props.selected === f.id}
-            onSelect={props.onSelect}
-          />
-        ))}
+      <Site p={p} />
+      <Tower props={props} p={p} />
       <OrbitControls
         ref={controls}
         makeDefault
-        target={[0, 8, 0]}
+        target={TARGET.toArray()}
         enableDamping
         dampingFactor={0.12}
         minDistance={16}
-        maxDistance={75}
-        maxPolarAngle={Math.PI / 2.05}
-        zoomSpeed={0.7}
-        panSpeed={0.7}
+        maxDistance={95}
+        maxPolarAngle={Math.PI / 2.08}
+        onStart={() => { goal.current = null; }}
       />
     </>
   );
 }
+
 class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
   static getDerivedStateFromError() {
@@ -585,15 +396,13 @@ function Fallback() {
     <div className="scene-fallback">
       <Building2 size={42} />
       <p>تعذّر تشغيل العرض ثلاثي الأبعاد</p>
-      <span>يمكنك استعراض الشقق والمرافق من القوائم أدناه.</span>
+      <span>يمكنك استعراض الشقق والأعطال من اللوحة الجانبية.</span>
     </div>
   );
 }
 export default function BuildingScene(props: Props) {
   const [palette, setPalette] = useState<Palette | null>(null);
-  useEffect(() => {
-    setPalette(readPalette());
-  }, []);
+  useEffect(() => setPalette(readPalette()), []);
   return (
     <SceneBoundary>
       {palette ? (
@@ -601,10 +410,11 @@ export default function BuildingScene(props: Props) {
           shadows
           frameloop="demand"
           dpr={[1, 1.5]}
-          camera={{ position: [27, 24, 31], fov: 36, near: 0.1, far: 150 }}
+          camera={{ position: VIEWS.iso, fov: 38, near: 0.1, far: 200 }}
           fallback={<Fallback />}
+          onPointerMissed={() => props.onSelect("")}
         >
-          <World props={props} palette={palette} />
+          <World props={props} p={palette} />
         </Canvas>
       ) : (
         <div className="scene-fallback">جارٍ تجهيز المبنى…</div>

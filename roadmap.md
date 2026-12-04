@@ -1,5 +1,5 @@
 # Dashboard delivery
-- [x] Build Arabic RTL dashboard and structured illustrative data.
-- [x] Build genuine selectable architectural scene, orbit, zoom, floor isolation and expansion.
-- [x] Add apartment/facility details and editable illustrative maintenance.
-- [x] Verify rules, desktop/mobile rendering and direct 3D interactions.
+- [x] Dark navy / luminous green redesign matching the reference.
+- [x] Complete ten-floor tower with color-coded selectable apartments and camera views.
+- [x] Status summary, current issues, recent activity and apartment details panels (demo edits).
+- [x] Verified desktop rendering, apartment selection and floor highlight.

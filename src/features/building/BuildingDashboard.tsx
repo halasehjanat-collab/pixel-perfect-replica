@@ -1,986 +1,252 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import {
-  Activity,
-  ArrowDownLeft,
-  ArrowUpLeft,
-  Bell,
-  Building2,
-  Car,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  CircleHelp,
-  DoorOpen,
-  Expand,
-  Eye,
-  Focus,
-  Globe2,
-  Home,
-  Layers3,
-  LayoutDashboard,
-  Leaf,
-  MapPin,
-  Maximize2,
-  Minus,
-  MoreHorizontal,
-  Plus,
-  RotateCcw,
-  Search,
-  Settings2,
-  ShieldCheck,
-  SlidersHorizontal,
-  Users,
-  Wallet,
-  Wrench,
-  X,
+  Activity, AlertTriangle, BarChart3, Box, CheckCircle2, ClipboardList, Cpu,
+  Droplets, LayoutGrid, MessageSquareWarning, Minus, Plus, RotateCcw, Settings, Snowflake,
+  Users, Wrench, X, Zap, Building2, Menu, type LucideIcon,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import {
-  building,
-  floorName,
-  initialMaintenance,
-  maintenanceLabels,
-  number,
-  statusLabels,
-  summarize,
-  visibleApartments,
-  type ApartmentStatus,
-  type Maintenance,
-  type MaintenanceStatus,
+  building, floorName, health, healthLabels, initialActivity, initialMaintenance,
+  maintenanceLabels, number, statusLabels, summarize, targetLabel,
+  type ActivityItem, type ApartmentStatus, type Maintenance, type MaintenanceStatus,
 } from "./data";
-import type { SceneAction } from "./BuildingScene";
+import type { SceneAction, SceneView } from "./BuildingScene";
 const BuildingScene = lazy(() => import("./BuildingScene"));
-type View = "overview" | "apartments" | "maintenance" | "facilities" | "building";
-const navigation: [View, string, typeof Home][] = [
-  ["overview", "نظرة عامة", LayoutDashboard],
-  ["apartments", "الوحدات السكنية", Home],
-  ["maintenance", "إدارة الصيانة", Wrench],
-  ["facilities", "المرافق المشتركة", Layers3],
-  ["building", "معلومات المبنى", Building2],
+
+type View = "dashboard" | "complaints" | "tasks" | "staff" | "periodic" | "reports" | "settings";
+const navigation: [View, string, LucideIcon][] = [
+  ["dashboard", "لوحة التحكم", LayoutGrid],
+  ["complaints", "الشكاوى", MessageSquareWarning],
+  ["tasks", "المهام", ClipboardList],
+  ["staff", "الموظفون", Users],
+  ["periodic", "الصيانة الدورية", Wrench],
+  ["reports", "التقارير", BarChart3],
+  ["settings", "الإعدادات", Settings],
 ];
-const statusOptions: ApartmentStatus[] = [
-  "available",
-  "occupied",
-  "maintenance",
-  "critical",
-  "inactive",
+const kindIcon: Record<Maintenance["kind"], LucideIcon> = {
+  water: Droplets, elevator: Cpu, electric: Zap, periodic: Wrench, ac: Snowflake,
+};
+const views: [SceneView, string][] = [["iso", "3D"], ["front", "أمامي"], ["side", "جانبي"], ["back", "خلفي"]];
+const staff = [
+  ["خالد النعيمي", "فني كهرباء", "في مهمة"],
+  ["سامر حدّاد", "فني سباكة", "متاح"],
+  ["منى العلي", "مسؤولة السكان", "متاحة"],
+  ["فريق المصاعد", "مقاول خارجي", "في مهمة"],
 ];
+const periodic = [
+  ["فحص المصاعد", "شهري", "١٥ ديسمبر"],
+  ["تنظيف خزانات المياه", "كل ٦ أشهر", "٢٠ ديسمبر"],
+  ["فحص أنظمة الحريق", "ربع سنوي", "٣ يناير"],
+  ["صيانة مضخات المياه", "شهري", "٧ يناير"],
+];
+
 export default function BuildingDashboard() {
-  const [view, setView] = useState<View>("overview");
-  const [floor, setFloor] = useState<number | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [isolated, setIsolated] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [statusMode, setStatusMode] = useState(true);
-  const [ready, setReady] = useState(false);
-  const [action, setAction] = useState<SceneAction>({ name: "reset", serial: 0 });
+  const [view, setView] = useState<View>("dashboard");
+  const [menu, setMenu] = useState(false);
+  const [apartments, setApartments] = useState(building.apartments);
   const [requests, setRequests] = useState(initialMaintenance);
-  const [filter, setFilter] = useState<ApartmentStatus | "all">("all");
-  const [query, setQuery] = useState("");
-  const [popover, setPopover] = useState<"notifications" | "language" | "profile" | null>(null);
-  const [requestFilter, setRequestFilter] = useState<MaintenanceStatus | "all">("all");
-  const allStats = useMemo(() => summarize(building.apartments), []);
-  const units = visibleApartments(building, floor, filter).filter((a) => a.number.includes(query));
-  const floorStats = summarize(visibleApartments(building, floor, "all"));
-  const apartment = building.apartments.find((a) => a.id === selected);
-  const facility = building.facilities.find((f) => f.id === selected);
-  const activeRequests = requests.filter((r) => r.status !== "resolved");
+  const [activity, setActivity] = useState<ActivityItem[]>(initialActivity);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [floor, setFloor] = useState<number | null>(null);
+  const [occupancy, setOccupancy] = useState(false);
+  const [camView, setCamView] = useState<SceneView>("iso");
+  const [action, setAction] = useState<SceneAction>({ name: "iso", serial: 0 });
+  const [ready, setReady] = useState(false);
+  const data = useMemo(() => ({ ...building, apartments }), [apartments]);
+  const stats = summarize(apartments);
+  const apartment = apartments.find((a) => a.id === selected);
+  const open = requests.filter((r) => r.status !== "resolved");
+  const log = (text: string, tone: ActivityItem["tone"]) =>
+    setActivity((rows) => [{ id: crypto.randomUUID(), text, time: "الآن", tone }, ...rows].slice(0, 8));
+  const command = (name: SceneAction["name"]) => {
+    if (name !== "in" && name !== "out") setCamView(name === "reset" ? "iso" : name);
+    if (name === "reset") { setFloor(null); setSelected(null); }
+    setAction((a) => ({ name, serial: a.serial + 1 }));
+  };
   const select = (id: string) => {
-    setSelected(id);
-    const a = building.apartments.find((a) => a.id === id);
+    const a = apartments.find((x) => x.id === id);
+    setSelected(a ? id : null);
     if (a) setFloor(a.floor);
   };
-  const command = (name: SceneAction["name"]) => setAction((a) => ({ name, serial: a.serial + 1 }));
-  const changeFloor = (id: number | null) => {
-    setFloor(id);
-    setSelected(null);
-    if (id === null) setIsolated(false);
+  const setStatus = (id: string, status: ApartmentStatus) => {
+    const a = apartments.find((x) => x.id === id);
+    setApartments((rows) => rows.map((r) => (r.id === id ? { ...r, status } : r)));
+    if (a) log(`تم تحديث حالة الشقة ${number(Number(a.number))} إلى «${statusLabels[status]}»`, health(status));
   };
-  const togglePopover = (name: typeof popover) => setPopover((p) => (p === name ? null : name));
-  const targetName = (target: string) => {
-    const a = building.apartments.find((u) => u.id === target);
-    return a
-      ? `الشقة ${number(Number(a.number))}`
-      : (building.facilities.find((f) => f.id === target)?.name ?? target);
+  const setRequest = (id: string, status: MaintenanceStatus) => {
+    const r = requests.find((x) => x.id === id);
+    setRequests((rows) => rows.map((x) => (x.id === id ? { ...x, status } : x)));
+    if (r) log(status === "resolved" ? `تم إغلاق طلب صيانة – ${r.title}` : `«${r.title}»: ${maintenanceLabels[status]}`, status === "resolved" ? "healthy" : r.priority);
   };
-  const updateRequest = (id: string, status: MaintenanceStatus) =>
-    setRequests((rows) =>
-      rows.map((r) =>
-        r.id === id
-          ? {
-              ...r,
-              status,
-              ...(status === "resolved"
-                ? { resolution: "تم إغلاق الطلب في الواجهة التجريبية." }
-                : {}),
-            }
-          : r,
-      ),
-    );
-  const exportUnits = () => {
-    const csv =
-      "\uFEFFرقم الشقة,الطابق,الحالة,المساحة,الإيجار الشهري\n" +
-      units
-        .map((a) =>
-          [a.number, floorName(a.floor), statusLabels[a.status], a.area, a.rental.price].join(","),
-        )
-        .join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "وحدات-برج-الياسمين-بيانات-توضيحية.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+  const addRequest = (target: string) => {
+    const a = apartments.find((x) => x.id === target);
+    setRequests((rows) => [{ id: crypto.randomUUID(), target, title: "طلب صيانة جديد", kind: "periodic", priority: "warning", status: "new", date: "الآن" }, ...rows]);
+    if (a) log(`تم تسجيل صيانة جديدة – الشقة ${number(Number(a.number))}`, "warning");
   };
-  function MaintenanceRow({
-    request: r,
-    editable = false,
-  }: {
-    request: Maintenance;
-    editable?: boolean;
-  }) {
-    return (
-      <div className={`maintenance-row priority-${r.priority}`}>
-        <div className="request-icon">
-          <Wrench size={17} />
-        </div>
-        <div className="request-copy">
-          <strong>{r.title}</strong>
-          <span>
-            {targetName(r.target)} <i>·</i> {r.date}
-          </span>
-          {editable && <p>{r.description}</p>}
-          {editable && r.technician && <span>الفني المكلّف: {r.technician}</span>}
-          {editable && r.resolution && <p className="text-available">{r.resolution}</p>}
-        </div>
-        {editable ? (
-          <select
-            aria-label={`حالة ${r.title}`}
-            className="field request-select"
-            value={r.status}
-            onChange={(e) => updateRequest(r.id, e.target.value as MaintenanceStatus)}
-          >
-            {Object.entries(maintenanceLabels).map(([id, label]) => (
-              <option value={id} key={id}>
-                {label}
-              </option>
+
+  const sidebar = (
+    <aside className={`m-sidebar ${menu ? "is-open" : ""}`}>
+      <div className="m-brand">
+        <span className="m-brand-icon"><Building2 size={26} /></span>
+        <div><strong>مفتاح</strong><small>إدارة العقارات</small></div>
+        <button className="m-menu-btn" aria-label="القائمة" onClick={() => setMenu((m) => !m)}><Menu size={20} /></button>
+      </div>
+      <nav>
+        {navigation.map(([id, label, Icon]) => (
+          <button key={id} className={view === id ? "active" : ""} onClick={() => { setView(id); setMenu(false); }}>
+            <Icon size={18} /><span>{label}</span>
+            {id === "complaints" && open.length > 0 && <em>{number(open.length)}</em>}
+          </button>
+        ))}
+      </nav>
+      <div className="m-profile">
+        <span className="m-avatar">ر<i /></span>
+        <div><strong>رقية الحلاسة</strong><small>مديرة العقار</small></div>
+      </div>
+    </aside>
+  );
+
+  const issues = (
+    <section className="m-card">
+      <h3>الأعطال الحالية <small>{number(open.length)} مفتوحة</small></h3>
+      <div className="m-issues">
+        {requests.map((r) => {
+          const Icon = kindIcon[r.kind];
+          const tone = r.status === "resolved" ? "healthy" : r.priority;
+          return (
+            <div key={r.id} className={`m-issue tone-${tone}`}>
+              <span className="m-issue-icon"><Icon size={17} /></span>
+              <button className="m-issue-copy" onClick={() => r.target.startsWith("apt") ? select(r.target) : setFloor(Number(r.target.slice(6)))}>
+                <strong>{r.title}</strong><small>{targetLabel(r.target)}</small>
+              </button>
+              <div className="m-issue-side">
+                <span className={`m-pill tone-${tone}`}>{r.status === "resolved" ? "تم الحل" : healthLabels[r.priority]}</span>
+                <select aria-label={`حالة ${r.title}`} value={r.status} onChange={(e) => setRequest(r.id, e.target.value as MaintenanceStatus)}>
+                  {Object.entries(maintenanceLabels).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                </select>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const panel = (
+    <aside className="m-panel">
+      {apartment && (
+        <section className="m-card m-apartment">
+          <h3>الشقة {number(Number(apartment.number))}
+            <button aria-label="إغلاق" onClick={() => setSelected(null)}><X size={16} /></button>
+          </h3>
+          <span className={`m-pill tone-${health(apartment.status)}`}>{healthLabels[health(apartment.status)]}</span>
+          <dl>
+            <div><dt>الطابق</dt><dd>{floorName(apartment.floor)}</dd></div>
+            <div><dt>المساحة</dt><dd>{number(apartment.area)} م²</dd></div>
+            <div><dt>الغرف</dt><dd>{number(apartment.rooms)}</dd></div>
+            <div><dt>الإشغال</dt><dd>{apartment.tenant ? `مشغولة – ${apartment.tenant}` : "شاغرة"}</dd></div>
+            <div><dt>الإيجار</dt><dd>{apartment.tenant ? `مؤجرة · ${number(apartment.rent)} د.أ` : `متاحة · ${number(apartment.rent)} د.أ`}</dd></div>
+            <div><dt>الصيانة</dt><dd>{statusLabels[apartment.status]}</dd></div>
+          </dl>
+          <label className="m-field">تغيير الحالة (تجريبي)
+            <select value={apartment.status} onChange={(e) => setStatus(apartment.id, e.target.value as ApartmentStatus)}>
+              {Object.entries(statusLabels).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+          <div className="m-apt-issues">
+            {requests.filter((r) => r.target === apartment.id).map((r) => (
+              <span key={r.id}>{r.title} · {maintenanceLabels[r.status]}</span>
             ))}
-          </select>
-        ) : (
-          <span className={`priority-label priority-${r.priority}`}>
-            {r.priority === "critical" ? "عاجل" : r.priority === "high" ? "مرتفع" : "عادي"}
-          </span>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="dashboard" dir="rtl">
-      <aside className="sidebar">
-        <a className="brand" href="/" aria-label="مفتاح">
-          مفتاح
-          <span className="brand-symbol">
-            <Building2 size={29} />
-          </span>
-        </a>
-        <div className="workspace-label">إدارة العقارات</div>
-        <nav>
-          {navigation.map(([id, label, Icon]) => (
-            <Button
-              key={id}
-              aria-label={label}
-              title={label}
-              variant={view === id ? "navActive" : "nav"}
-              onClick={() => setView(id)}
-            >
-              <Icon />
-              <span>{label}</span>
-              {view === id && <span className="nav-dot" />}
-              {id === "maintenance" && (
-                <span className="nav-count">{number(activeRequests.length)}</span>
-              )}
-            </Button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="secure-note">
-            <ShieldCheck size={18} />
-            <span>مساحة إدارة آمنة</span>
+            {!requests.some((r) => r.target === apartment.id) && <span>لا توجد أعطال مسجّلة</span>}
           </div>
-          <Button variant="nav" onClick={() => togglePopover("profile")}>
-            <span className="avatar">م ع</span>
-            <span className="user-copy">
-              <strong>مدير العقار</strong>
-              <small>إدارة تجريبية</small>
-            </span>
-            <ChevronLeft />
-          </Button>
+          <button className="m-primary-btn" onClick={() => addRequest(apartment.id)}><Plus size={15} /> تسجيل طلب صيانة</button>
+        </section>
+      )}
+      <section className="m-card">
+        <h3>ملخص الحالة</h3>
+        <div className="m-summary">
+          <div className="tone-healthy"><b>{number(stats.healthy)}</b><span><CheckCircle2 size={14} /> سليمة</span></div>
+          <div className="tone-warning"><b>{number(stats.warning)}</b><span><AlertTriangle size={14} /> تنبيه</span></div>
+          <div className="tone-critical"><b>{number(stats.critical)}</b><span><Zap size={14} /> عطل حرج</span></div>
         </div>
-      </aside>
-      <div className="dashboard-main">
-        <header className="topbar">
-          <div className="breadcrumb">
-            العقارات <ChevronLeft size={13} />
-            <span>{building.name}</span>
-          </div>
-          <div className="topbar-actions">
-            <span className="today">٤ ديسمبر ٢٠٢٦</span>
-            <div className="header-divider" />
-            <Button
-              variant="ghost"
-              size="icon"
-              title="اللغة"
-              aria-label="اللغة"
-              onClick={() => togglePopover("language")}
-            >
-              <Globe2 />
-            </Button>
-            <span className="language-label">العربية</span>
-            <Button
-              variant="ghost"
-              size="icon"
-              title="الإشعارات"
-              aria-label="الإشعارات"
-              className="notification-button"
-              onClick={() => togglePopover("notifications")}
-            >
-              <Bell />
-              <span className="notification-dot" />
-            </Button>
-            <span className="avatar small">م ع</span>
-          </div>
-          {popover && (
-            <div className="header-popover">
-              <div className="section-title">
-                <strong>
-                  {popover === "notifications"
-                    ? "الإشعارات"
-                    : popover === "language"
-                      ? "لغة الواجهة"
-                      : "الحساب التجريبي"}
-                </strong>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="إغلاق"
-                  onClick={() => setPopover(null)}
-                >
-                  <X />
-                </Button>
-              </div>
-              {popover === "notifications" ? (
-                <>
-                  {activeRequests.slice(0, 3).map((r) => (
-                    <Button
-                      key={r.id}
-                      variant="nav"
-                      onClick={() => {
-                        setView("maintenance");
-                        setPopover(null);
-                      }}
-                    >
-                      <Bell />
-                      <span>{r.title}</span>
-                    </Button>
-                  ))}
-                </>
-              ) : popover === "language" ? (
-                <>
-                  <div className="language-choice">
-                    العربية <Check size={16} />
-                  </div>
-                  <div className="muted-option">
-                    English <span>قريباً</span>
-                  </div>
-                  <div className="muted-option">
-                    עברית <span>قريباً</span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p>مدير العقار · إدارة تجريبية</p>
-                  <span className="demo-note">حساب توضيحي، دون معلومات مستأجرين خاصة.</span>
-                </>
-              )}
-            </div>
-          )}
-        </header>
-        <main className="main-content">
-          <div className="page-heading">
-            <div>
-              <div className="eyebrow">
-                <span className="live-dot" /> لوحة إدارة المبنى{" "}
-                <span className="demo-badge">بيانات توضيحية</span>
-              </div>
-              <h1>{building.name}</h1>
-              <p>
-                <MapPin size={14} />
-                {building.address}
-              </p>
-            </div>
-            <div className="building-pill">
-              <span className="building-icon">
-                <Building2 size={22} />
-              </span>
-              <div>
-                <strong>مبنى سكني</strong>
-                <span>٦ طوابق · ٢٤ وحدة سكنية</span>
-              </div>
-              <span className="health-tag">
-                <span className="live-dot" />
-                نشط
-              </span>
-            </div>
-          </div>
-          <section className="stats-strip" aria-label="إحصائيات المبنى">
-            <Stat
-              icon={Home}
-              label="إجمالي الوحدات"
-              value={number(allStats.total)}
-              detail="وحدة سكنية"
-            />
-            <Stat
-              icon={DoorOpen}
-              label="الوحدات المتاحة"
-              value={number(allStats.available)}
-              detail="جاهزة للتأجير"
-              tone="available"
-            />
-            <Stat
-              icon={Users}
-              label="نسبة الإشغال"
-              value={`${number(allStats.occupancy)}٪`}
-              detail={`${number(allStats.occupied)} وحدة مؤجرة`}
-              tone="occupied"
-            />
-            <Stat
-              icon={Wallet}
-              label="الدخل الشهري"
-              value={number(allStats.income)}
-              detail="دينار أردني"
-              tone="primary"
-            />
-          </section>
-          <div className="workspace-grid">
-            <section className="building-viewport">
-              <div className="viewport-header">
-                <div className="section-title">
-                  <span className="mini-icon">
-                    <Building2 size={17} />
-                  </span>
-                  <h2>العرض التفاعلي للمبنى</h2>
-                  <span className="view-label">ثلاثي الأبعاد</span>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  title="إعادة ضبط العرض"
-                  aria-label="إعادة ضبط العرض"
-                  onClick={() => {
-                    command("reset");
-                    changeFloor(null);
-                    setExpanded(false);
-                  }}
-                >
-                  <RotateCcw />
-                </Button>
-              </div>
-              <div className="scene-container" {...(ready ? { "data-scene-ready": "true" } : {})}>
-                <Suspense fallback={<div className="scene-fallback">جارٍ تحميل العرض…</div>}>
-                  <BuildingScene
-                    building={building}
-                    floor={floor}
-                    selected={selected}
-                    isolated={isolated}
-                    expanded={expanded}
-                    statusMode={statusMode}
-                    action={action}
-                    onSelect={select}
-                    onReady={() => setReady(true)}
-                  />
-                </Suspense>
-                <div className="scene-legend">
-                  <span className="legend-heading">حالة الوحدات</span>
-                  {statusOptions.map((s) => (
-                    <div key={s}>
-                      <span className={`status-dot status-${s}`} />
-                      {statusLabels[s]}
-                    </div>
-                  ))}
-                </div>
-                <div className="floor-rail">
-                  <span>الطوابق</span>
-                  {[...building.floors].reverse().map((f) => (
-                    <Button
-                      key={f.id}
-                      variant={floor === f.id ? "floorActive" : "floor"}
-                      title={f.name}
-                      aria-label={f.name}
-                      onClick={() => changeFloor(f.id)}
-                    >
-                      {f.id === 0 ? "أ" : number(f.id)}
-                    </Button>
-                  ))}
-                  <Button
-                    variant={floor === null ? "floorActive" : "floor"}
-                    title="المبنى الكامل"
-                    aria-label="المبنى الكامل"
-                    onClick={() => changeFloor(null)}
-                  >
-                    <Building2 size={16} />
-                  </Button>
-                </div>
-                <div className="scene-caption">
-                  <span className="live-dot" />
-                  {floor === null ? "المبنى الكامل" : floorName(floor)}
-                  <span>·</span>
-                  {number(floorStats.total)} وحدات
-                </div>
-                <div className="camera-tools">
-                  <Button
-                    variant="scene"
-                    size="icon"
-                    title="تكبير"
-                    aria-label="تكبير"
-                    onClick={() => command("in")}
-                  >
-                    <Plus />
-                  </Button>
-                  <Button
-                    variant="scene"
-                    size="icon"
-                    title="تصغير"
-                    aria-label="تصغير"
-                    onClick={() => command("out")}
-                  >
-                    <Minus />
-                  </Button>
-                  <span />
-                  <Button
-                    variant="scene"
-                    size="icon"
-                    title="إعادة ضبط الكاميرا"
-                    aria-label="إعادة ضبط الكاميرا"
-                    onClick={() => command("reset")}
-                  >
-                    <RotateCcw />
-                  </Button>
-                </div>
-              </div>
-              <div className="viewport-toolbar">
-                <div className="view-modes">
-                  <Button variant="sceneActive" size="sm" onClick={() => command("reset")}>
-                    <Building2 />
-                    منظور
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => command("front")}>
-                    <Eye />
-                    أمامي
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => command("top")}>
-                    <Layers3 />
-                    علوي
-                  </Button>
-                </div>
-                <div className="model-modes">
-                  <Button
-                    variant={expanded ? "sceneActive" : "ghost"}
-                    size="icon"
-                    title="فصل الطوابق"
-                    aria-label="فصل الطوابق"
-                    aria-pressed={expanded}
-                    onClick={() => setExpanded((e) => !e)}
-                  >
-                    <Layers3 />
-                  </Button>
-                  <Button
-                    variant={isolated ? "sceneActive" : "ghost"}
-                    size="icon"
-                    title="عزل الطابق المحدد"
-                    aria-label="عزل الطابق المحدد"
-                    disabled={floor === null}
-                    aria-pressed={isolated}
-                    onClick={() => setIsolated((i) => !i)}
-                  >
-                    <Focus />
-                  </Button>
-                  <Button
-                    variant={statusMode ? "sceneActive" : "ghost"}
-                    size="icon"
-                    title="ألوان حالة الوحدات"
-                    aria-label="ألوان حالة الوحدات"
-                    aria-pressed={statusMode}
-                    onClick={() => setStatusMode((s) => !s)}
-                  >
-                    <SlidersHorizontal />
-                  </Button>
-                </div>
-              </div>
-            </section>
-            <aside className="information-panel">
-              <section className="detail-section">
-                <div className="section-title">
-                  <h2>
-                    {apartment
-                      ? "تفاصيل الوحدة"
-                      : facility
-                        ? "تفاصيل المرفق"
-                        : floor !== null
-                          ? floorName(floor)
-                          : "ملخص المبنى"}
-                  </h2>
-                  {selected ? (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label="مسح التحديد"
-                      title="مسح التحديد"
-                      onClick={() => setSelected(null)}
-                    >
-                      <X />
-                    </Button>
-                  ) : (
-                    <span className="mini-icon">
-                      <Building2 size={18} />
-                    </span>
-                  )}
-                </div>
-                {apartment ? (
-                  <>
-                    <div className="selected-heading">
-                      <span className="unit-icon">
-                        <Home size={25} />
-                      </span>
-                      <div>
-                        <h3>الشقة {number(Number(apartment.number))}</h3>
-                        <p>{floorName(apartment.floor)}</p>
-                      </div>
-                      <span className={`status-badge status-${apartment.status}`}>
-                        {statusLabels[apartment.status]}
-                      </span>
-                    </div>
-                    <div className="unit-specs">
-                      <div>
-                        <strong>{number(apartment.area)} م²</strong>
-                        <span>المساحة</span>
-                      </div>
-                      <div>
-                        <strong>{number(apartment.bedrooms)}</strong>
-                        <span>غرف نوم</span>
-                      </div>
-                      <div>
-                        <strong>{number(apartment.bathrooms)}</strong>
-                        <span>حمّامات</span>
-                      </div>
-                    </div>
-                    <dl className="detail-list">
-                      <Detail label="نوع الوحدة" value="شقة سكنية" />
-                      <Detail label="عدد الغرف" value={number(apartment.rooms)} />
-                      <Detail label="الشرفة" value={apartment.balcony ? "متوفرة" : "غير متوفرة"} />
-                      <Detail
-                        label="الأثاث"
-                        value={apartment.furnished ? "مفروشة" : "غير مفروشة"}
-                      />
-                      <Detail
-                        label="الإيجار الشهري"
-                        value={`${number(apartment.rental.price)} د.أ`}
-                      />
-                      {apartment.rental.start && (
-                        <Detail label="بداية العقد" value={apartment.rental.start} />
-                      )}{" "}
-                      {apartment.rental.end && (
-                        <Detail label="نهاية العقد" value={apartment.rental.end} />
-                      )}{" "}
-                      {apartment.rental.payment && (
-                        <Detail label="حالة الدفع" value={apartment.rental.payment} />
-                      )}{" "}
-                      {apartment.rental.due && (
-                        <Detail label="الدفعة القادمة" value={apartment.rental.due} />
-                      )}
-                      <Detail label="آخر صيانة" value={apartment.lastMaintenance} />
-                    </dl>
-                    {requests
-                      .filter((r) => r.target === apartment.id)
-                      .map((r) => (
-                        <MaintenanceRow key={r.id} request={r} editable />
-                      ))}
-                  </>
-                ) : facility ? (
-                  <>
-                    <div className="selected-heading">
-                      <span className="unit-icon">
-                        <Layers3 size={25} />
-                      </span>
-                      <div>
-                        <h3>{facility.name}</h3>
-                        <p>{facility.category === "shared" ? "مرفق مشترك" : "مرفق خاص"}</p>
-                      </div>
-                    </div>
-                    <p className="facility-description">{facility.description}</p>
-                    <div className="facility-status">
-                      <ShieldCheck size={16} />
-                      {facility.status}
-                    </div>
-                    {requests
-                      .filter((r) => r.target === facility.id)
-                      .map((r) => (
-                        <MaintenanceRow key={r.id} request={r} editable />
-                      ))}
-                  </>
-                ) : (
-                  <>
-                    <div className="occupancy-summary">
-                      <div>
-                        <strong>
-                          {number(floorStats.occupancy)}
-                          <small>٪</small>
-                        </strong>
-                        <span>{floor === null ? "نسبة الإشغال الكلية" : "نسبة إشغال الطابق"}</span>
-                      </div>
-                      <div className="occupancy-ring">
-                        <Users size={23} />
-                      </div>
-                    </div>
-                    <div className="occupancy-bar">
-                      {statusOptions.map((s) => (
-                        <span key={s} className={`status-${s} occupancy-${s}`} />
-                      ))}
-                    </div>
-                    <div className="summary-counts">
-                      <span>
-                        <i className="status-dot status-occupied" />
-                        مؤجرة <b>{number(floorStats.occupied)}</b>
-                      </span>
-                      <span>
-                        <i className="status-dot status-available" />
-                        متاحة <b>{number(floorStats.available)}</b>
-                      </span>
-                      <span>
-                        <i className="status-dot status-maintenance" />
-                        صيانة <b>{number(floorStats.maintenance)}</b>
-                      </span>
-                    </div>
-                    <dl className="detail-list">
-                      <Detail
-                        label={floor === null ? "عدد الطوابق" : "وحدات الطابق"}
-                        value={floor === null ? "٦ طوابق" : `${number(floorStats.total)} وحدات`}
-                      />
-                      <Detail label="الدخل الشهري" value={`${number(floorStats.income)} د.أ`} />
-                      <Detail label="المصاعد" value="مصعدان" />
-                      <Detail label="مواقف السيارات" value="١٦ موقفاً" />
-                      <Detail label="عمر المبنى" value="٥ سنوات" />
-                      <Detail label="رسوم الخدمات الشهرية" value="٣٥ د.أ / وحدة" />
-                    </dl>
-                    <Button
-                      variant="outline"
-                      className="full-button"
-                      onClick={() => setView("building")}
-                    >
-                      معلومات المبنى
-                      <ChevronLeft />
-                    </Button>
-                  </>
-                )}
-              </section>
-              <section className="maintenance-preview">
-                <div className="section-title">
-                  <h2>طلبات الصيانة</h2>
-                  <span className="count-badge">{number(activeRequests.length)}</span>
-                  <Button variant="ghost" size="sm" onClick={() => setView("maintenance")}>
-                    عرض الكل
-                    <ChevronLeft />
-                  </Button>
-                </div>
-                {activeRequests.slice(0, 3).map((r) => (
-                  <div
-                    key={r.id}
-                    className="request-link"
-                    onClick={() => {
-                      select(r.target);
-                      setView("maintenance");
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        select(r.target);
-                        setView("maintenance");
-                      }
-                    }}
-                  >
-                    <MaintenanceRow request={r} />
-                  </div>
-                ))}
-              </section>
-              <div className="data-disclaimer">
-                <ShieldCheck size={15} />
-                <span>جميع البيانات المعروضة توضيحية</span>
-              </div>
-            </aside>
-          </div>
-          <section className="lower-section">
-            <div className="lower-heading">
-              <div className="section-title">
-                <h2>
-                  {view === "maintenance"
-                    ? "إدارة الصيانة"
-                    : view === "facilities"
-                      ? "مرافق المبنى"
-                      : view === "building"
-                        ? "معلومات المبنى"
-                        : "الوحدات السكنية"}
-                </h2>
-                <span className="count-badge">
-                  {number(
-                    view === "maintenance"
-                      ? requests.length
-                      : view === "facilities"
-                        ? building.facilities.length
-                        : units.length,
-                  )}
-                </span>
-              </div>
-              <div className="section-actions">
-                {(view === "overview" || view === "apartments") && (
-                  <>
-                    <div className="search-field">
-                      <Search size={15} />
-                      <input
-                        aria-label="البحث برقم الشقة"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        placeholder="ابحث برقم الشقة"
-                      />
-                    </div>
-                    <Button variant="outline" size="sm" onClick={exportUnits}>
-                      <ArrowDownLeft />
-                      تصدير
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-            {view === "maintenance" ? (
-              <>
-                <div className="filter-tabs">
-                  {(["all", "new", "progress", "pending", "resolved"] as const).map((s) => (
-                    <Button
-                      key={s}
-                      variant={requestFilter === s ? "filterActive" : "ghost"}
-                      size="sm"
-                      onClick={() => setRequestFilter(s)}
-                    >
-                      {s === "all" ? "جميع الطلبات" : maintenanceLabels[s]}
-                      <span>
-                        {number(requests.filter((r) => s === "all" || r.status === s).length)}
-                      </span>
-                    </Button>
-                  ))}
-                </div>
-                <div className="maintenance-list">
-                  {requests
-                    .filter((r) => requestFilter === "all" || r.status === requestFilter)
-                    .map((r) => (
-                      <MaintenanceRow key={r.id} request={r} editable />
-                    ))}
-                </div>
-                <p className="demo-note">تحديثات الصيانة توضيحية وتستمر خلال هذه الجلسة فقط.</p>
-              </>
-            ) : view === "facilities" ? (
-              <div className="facility-grid">
-                {building.facilities.map((f) => (
-                  <Button
-                    key={f.id}
-                    variant={selected === f.id ? "facilityActive" : "facility"}
-                    onClick={() => select(f.id)}
-                  >
-                    <span className="facility-icon">
-                      {f.id.includes("garden") ? (
-                        <Leaf />
-                      ) : f.id === "parking" ? (
-                        <Car />
-                      ) : f.id === "entrance" ? (
-                        <DoorOpen />
-                      ) : (
-                        <Layers3 />
-                      )}
-                    </span>
-                    <span>
-                      <strong>{f.name}</strong>
-                      <small>
-                        {f.category === "shared" ? "مشترك" : "خاص"} · {f.status}
-                      </small>
-                    </span>
-                    <ChevronLeft />
-                  </Button>
-                ))}
-              </div>
-            ) : view === "building" ? (
-              <div className="building-information">
-                <dl className="detail-list">
-                  <Detail label="اسم المبنى" value={building.name} />
-                  <Detail label="العنوان" value={building.address} />
-                  <Detail label="عدد الوحدات" value="٢٤ وحدة سكنية" />
-                  <Detail label="عمر المبنى" value="٥ سنوات" />
-                  <Detail label="عدد المصاعد" value="٢" />
-                  <Detail label="سعة المواقف" value="١٦ سيارة" />
-                  <Detail label="رسوم الصيانة المشتركة" value="٣٥ ديناراً شهرياً لكل وحدة" />
-                  <Detail
-                    label="حالة الصيانة"
-                    value={`${number(activeRequests.length)} طلبات مفتوحة · ${number(activeRequests.filter((r) => r.priority === "critical").length)} طلبات عاجلة`}
-                  />
-                </dl>
-                <div>
-                  <h3>المرافق المتوفرة</h3>
-                  <div className="amenities">
-                    {building.facilities.map((f) => (
-                      <Button key={f.id} variant="outline" size="sm" onClick={() => select(f.id)}>
-                        <Check />
-                        {f.name}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="filter-tabs">
-                  <Button
-                    variant={filter === "all" ? "filterActive" : "ghost"}
-                    size="sm"
-                    onClick={() => setFilter("all")}
-                  >
-                    جميع الوحدات
-                    <span>{number(visibleApartments(building, floor, "all").length)}</span>
-                  </Button>
-                  {statusOptions.map((s) => (
-                    <Button
-                      key={s}
-                      variant={filter === s ? "filterActive" : "ghost"}
-                      size="sm"
-                      onClick={() => setFilter(s)}
-                    >
-                      <i className={`status-dot status-${s}`} />
-                      {statusLabels[s]}
-                      <span>{number(visibleApartments(building, floor, s).length)}</span>
-                    </Button>
-                  ))}
-                </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>الوحدة السكنية</th>
-                        <th>الطابق</th>
-                        <th>المساحة</th>
-                        <th>الحالة</th>
-                        <th>الإيجار الشهري</th>
-                        <th>التفاصيل</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {units.slice(0, view === "overview" ? 6 : 24).map((a) => (
-                        <tr
-                          key={a.id}
-                          className={selected === a.id ? "selected-row" : ""}
-                          onClick={() => select(a.id)}
-                        >
-                          <td>
-                            <span className="table-unit">
-                              <Home size={15} />
-                              الشقة {number(Number(a.number))}
-                            </span>
-                          </td>
-                          <td>{floorName(a.floor)}</td>
-                          <td>{number(a.area)} م²</td>
-                          <td>
-                            <span className={`status-badge status-${a.status}`}>
-                              <i className={`status-dot status-${a.status}`} />
-                              {statusLabels[a.status]}
-                            </span>
-                          </td>
-                          <td>
-                            {number(a.rental.price)} <span className="muted">د.أ</span>
-                          </td>
-                          <td>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`تفاصيل الشقة ${a.number}`}
-                              title={`تفاصيل الشقة ${a.number}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                select(a.id);
-                              }}
-                            >
-                              <ChevronLeft />
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {units.length === 0 && (
-                    <div className="empty-state">لا توجد وحدات مطابقة للبحث.</div>
-                  )}
-                </div>
-                {view === "overview" && units.length > 6 && (
-                  <Button
-                    variant="ghost"
-                    className="full-button"
-                    onClick={() => setView("apartments")}
-                  >
-                    عرض جميع الوحدات
-                    <ChevronLeft />
-                  </Button>
-                )}
-              </>
-            )}
-          </section>
-          <footer className="page-footer">
-            <span>
-              مفتاح <i>·</i> إدارة أوضح، قرارات أفضل
-            </span>
-            <span>
-              <span className="live-dot" /> آخر تحديث للبيانات التوضيحية: ٤ ديسمبر ٢٠٢٦
-            </span>
-          </footer>
-        </main>
-      </div>
-    </div>
+      </section>
+      {issues}
+      <section className="m-card">
+        <h3>النشاط الأخير</h3>
+        <ul className="m-activity">
+          {activity.slice(0, 5).map((a) => (
+            <li key={a.id}><i className={`tone-${a.tone}`} /><div><strong>{a.text}</strong><small>{a.time}</small></div></li>
+          ))}
+        </ul>
+      </section>
+    </aside>
   );
-}
-function Detail({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </div>
+
+  const viewer = (
+    <main className="m-viewer">
+      <header className="m-viewer-head">
+        <h2><Activity size={20} /> حالة المبنى <small>{building.name} · {number(stats.total)} وحدة</small></h2>
+        <label className="m-toggle"><input type="checkbox" checked={occupancy} onChange={(e) => setOccupancy(e.target.checked)} /> إظهار المؤجّرة بالأزرق</label>
+      </header>
+      <div className="m-stage" data-scene-ready={ready ? "" : undefined}>
+        <Suspense fallback={<div className="scene-fallback">جارٍ تجهيز المبنى…</div>}>
+          <BuildingScene building={data} floor={floor} selected={selected} occupancy={occupancy} action={action} onSelect={select} onFloor={setFloor} onReady={() => setReady(true)} />
+        </Suspense>
+        <div className="m-legend">
+          {(["healthy", "warning", "critical"] as const).map((h) => (
+            <div key={h}><i className={`tone-${h}`} /><div><strong>{healthLabels[h]}</strong><small>{h === "healthy" ? "كل شيء طبيعي" : h === "warning" ? "يحتاج متابعة" : "تدخّل فوري مطلوب"}</small></div></div>
+          ))}
+          {occupancy && <div><i className="tone-occupied" /><div><strong>مؤجّرة</strong><small>وحدة مشغولة</small></div></div>}
+        </div>
+        <div className="m-floors" aria-label="اختيار الطابق">
+          {Array.from({ length: building.floors }, (_, i) => building.floors - i).map((f) => (
+            <button key={f} className={floor === f ? "active" : ""} onClick={() => { setFloor(floor === f ? null : f); setSelected(null); }}>{number(f)}</button>
+          ))}
+          <button className={floor === null ? "active" : ""} onClick={() => { setFloor(null); setSelected(null); }}>الكل</button>
+        </div>
+        {apartment && <div className="m-tag">الشقة {number(Number(apartment.number))} · {floorName(apartment.floor)} · {statusLabels[apartment.status]}</div>}
+        <span className="m-demo">بيانات توضيحية</span>
+      </div>
+      <footer className="m-controls">
+        <div>
+          {views.map(([id, label]) => (
+            <button key={id} className={camView === id ? "active" : ""} onClick={() => command(id)}><Box size={15} />{label}</button>
+          ))}
+        </div>
+        <div>
+          <button aria-label="تكبير" onClick={() => command("in")}><Plus size={16} /></button>
+          <button aria-label="تصغير" onClick={() => command("out")}><Minus size={16} /></button>
+          <button aria-label="إعادة ضبط العرض" onClick={() => command("reset")}><RotateCcw size={16} /></button>
+        </div>
+      </footer>
+    </main>
   );
-}
-function Stat({
-  icon: Icon,
-  label,
-  value,
-  detail,
-  tone = "foreground",
-}: {
-  icon: typeof Home;
-  label: string;
-  value: string;
-  detail: string;
-  tone?: string;
-}) {
+
+  const page = (title: string, rows: string[][], head: string[]) => (
+    <main className="m-viewer m-page">
+      <header className="m-viewer-head"><h2>{title} <small>بيانات توضيحية</small></h2></header>
+      <div className="m-table">
+        <div className="m-row m-row-head">{head.map((h) => <span key={h}>{h}</span>)}</div>
+        {rows.map((r, i) => <div className="m-row" key={i}>{r.map((c, j) => <span key={j}>{c}</span>)}</div>)}
+      </div>
+    </main>
+  );
+  const content = (() => {
+    switch (view) {
+      case "dashboard": return viewer;
+      case "complaints": return <main className="m-viewer m-page">{issues}</main>;
+      case "tasks": return page("المهام", requests.filter((r) => r.status !== "resolved").map((r) => [r.title, targetLabel(r.target), r.technician ?? "غير معيّن", maintenanceLabels[r.status]]), ["المهمة", "الموقع", "المسؤول", "الحالة"]);
+      case "staff": return page("الموظفون", staff, ["الاسم", "الدور", "الحالة"]);
+      case "periodic": return page("الصيانة الدورية", periodic, ["البند", "التكرار", "الموعد القادم"]);
+      case "reports": return page("التقارير", [["الوحدات السليمة", number(stats.healthy)], ["الوحدات المؤجّرة", number(stats.occupied)], ["طلبات مفتوحة", number(open.length)], ["طلبات مغلقة", number(requests.length - open.length)]], ["المؤشر", "القيمة"]);
+      case "settings": return page("الإعدادات", [["اسم المبنى", building.name], ["العنوان", building.address], ["عدد الطوابق", number(building.floors)], ["مصدر البيانات", "عرض توضيحي – غير متصل بقاعدة بيانات"]], ["الإعداد", "القيمة"]);
+    }
+  })();
+
   return (
-    <div className={`stat-item stat-${tone}`}>
-      <div className="stat-top">
-        <span>{label}</span>
-        <Icon size={18} />
-      </div>
-      <div className="stat-bottom">
-        <strong>{value}</strong>
-        <span>{detail}</span>
-      </div>
+    <div className="m-app" dir="rtl">
+      {sidebar}
+      {content}
+      {panel}
     </div>
   );
 }

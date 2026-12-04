@@ -32,6 +32,7 @@ use the editor.
 ## Building dashboard architecture
 - Keep the building experience in `src/features/building`, with pure typed data separate from visualization, so it can be embedded in another React project.
 - Use a client-only index route and actual R3F WebGL with demand rendering and built-in OrbitControls, so SSR never initializes a renderer and idle scenes use no continuous frames.
-- Build the apartment-selectable architecture parametrically from building data rather than an opaque building asset, because floor isolation and per-unit status must remain independently controllable.
+- Build the apartment-selectable tower parametrically from building data (complete, never exploded) rather than an opaque asset, because per-unit status and selection must stay independently controllable.
+- Dashboard grid keeps the navigation sidebar visually on the left and status panels on the right despite RTL, per the user's reference brief.
 - Keep maintenance changes in session state and label them illustrative; persistent real management is a separate Cloud integration.
 - Keep all UI and scene palette roles in global CSS tokens; the scene converts computed tokens to Three-compatible colors at its browser boundary.
