@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { building, health, summarize } from "./data";
+import { building, buildings, health, paymentSummary, summarize } from "./data";
 describe("illustrative building data", () => {
   it("has four individually identified apartments on each of ten floors", () => {
     expect(building.apartments).toHaveLength(40);
@@ -15,5 +15,16 @@ describe("illustrative building data", () => {
     expect(health("occupied")).toBe("healthy");
     expect(health("available")).toBe("healthy");
     expect(health("maintenance")).toBe("warning");
+  });
+  it("offers several buildings with unique apartments each", () => {
+    expect(buildings.length).toBeGreaterThan(1);
+    for (const b of buildings) expect(b.apartments).toHaveLength(b.floors * 4);
+  });
+  it("only rented apartments carry rent payments, and totals split paid from outstanding", () => {
+    for (const a of building.apartments) expect(Boolean(a.payment)).toBe(Boolean(a.tenant));
+    const s = paymentSummary(building.apartments);
+    const rented = building.apartments.filter((a) => a.payment);
+    expect(s.paid + s.due + s.overdue).toBe(rented.length);
+    expect(s.collected + s.outstanding).toBe(rented.reduce((t, a) => t + a.rent, 0));
   });
 });
