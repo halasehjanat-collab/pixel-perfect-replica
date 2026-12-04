@@ -9,6 +9,15 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
+        nav: "nav-button text-muted-foreground hover:bg-accent hover:text-foreground",
+        navActive: "nav-button nav-button-active bg-accent text-primary",
+        floor: "floor-button text-muted-foreground hover:bg-accent hover:text-foreground",
+        floorActive: "floor-button floor-button-active bg-primary text-primary-foreground",
+        scene: "bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
+        sceneActive: "bg-accent text-primary hover:bg-secondary",
+        filterActive: "bg-accent text-foreground hover:bg-secondary",
+        facility: "facility-button border border-border text-foreground hover:bg-accent",
+        facilityActive: "facility-button border border-primary bg-accent text-primary",
         default: "bg-primary text-primary-foreground shadow hover:bg-primary/90",
         destructive: "bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90",
         outline:
