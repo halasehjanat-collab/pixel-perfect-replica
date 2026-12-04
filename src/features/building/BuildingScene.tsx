@@ -102,8 +102,8 @@ function Unit({ a, p, dim, selected, occupancy, onSelect }: {
     occupancy && a.status === "occupied"
       ? p["unit-occupied"]
       : p[hs === "healthy" ? "unit-healthy" : hs === "warning" ? "unit-warning" : hs === "critical" ? "unit-critical" : "unit-inactive"];
-  const color = dim ? p["unit-dim"] : base;
-  const glow = dim ? 0.08 : selected ? 0.75 : hs === "healthy" ? 0.32 : 0.5;
+  const color = base;
+  const glow = dim ? 0.2 : selected ? 0.75 : hs === "healthy" ? 0.32 : 0.5;
   const click = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     onSelect(a.id);
